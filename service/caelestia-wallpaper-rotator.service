@@ -1,0 +1,7 @@
+[Unit]
+Description=Caelestia wallpaper rotator
+After=hyprland-session.target
+
+[Service]
+Type=oneshot
+ExecStart=caelestia wallpaper -r

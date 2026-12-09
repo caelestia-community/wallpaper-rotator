@@ -1,0 +1,9 @@
+[Unit]
+Description=Set a random wallpaper at boot, then every hour
+
+[Timer]
+OnStartupSec=15
+OnUnitActiveSec=1m
+
+[Install]
+WantedBy=timers.target
