@@ -1,0 +1,251 @@
+#!/bin/sh
+# Caelestia Wallpaper Rotator daemon/runner for OpenRC (and other init systems).
+#
+# Rotates the Caelestia wallpaper after an optional startup delay and then
+# periodically at a configured interval.
+
+set -eu
+
+# Ensure user-local binaries (e.g. pipx/uv installs of caelestia-cli) are found
+# even under minimal service manager PATH environments.
+if [ -n "${HOME:-}" ] && [ -d "${HOME}/.local/bin" ]; then
+    case ":${PATH:-}:" in
+        *":${HOME}/.local/bin:"*) ;;
+        *) PATH="${PATH:+${PATH}:}${HOME}/.local/bin"; export PATH ;;
+    esac
+fi
+
+STARTUP_DELAY="${CAELESTIA_STARTUP_DELAY:-15s}"
+INTERVAL="${CAELESTIA_INTERVAL:-1h}"
+CAELESTIA_BIN="${CAELESTIA_BIN:-caelestia}"
+CAELESTIA_ARGS="${CAELESTIA_ARGS:-wallpaper -r}"
+MODE="daemon"
+
+usage() {
+    cat << 'EOF'
+Usage: caelestia-wallpaper-rotator [OPTIONS]
+
+Options:
+  -d, --startup-delay DURATION  Delay before first rotation (default: 15s)
+  -i, --interval DURATION       Interval between rotations (default: 1h)
+  -c, --caelestia PATH          Path or command name for caelestia (default: caelestia)
+  -a, --caelestia-args ARGS     Arguments passed to caelestia (default: "wallpaper -r")
+  -1, --once                    Rotate the wallpaper once and exit
+      --check                   Validate configuration and exit
+  -h, --help                    Show this help message
+
+Duration values accept plain seconds or suffixes: s, m, h, d (e.g. 15, 15s, 5m, 1h, 1d).
+EOF
+}
+
+parse_duration() {
+    raw=$1
+    case "$raw" in
+        ''|*[!0-9smhd]*) return 1 ;;
+    esac
+
+    case "$raw" in
+        *s) unit=1; num=${raw%s} ;;
+        *m) unit=60; num=${raw%m} ;;
+        *h) unit=3600; num=${raw%h} ;;
+        *d) unit=86400; num=${raw%d} ;;
+        *)  unit=1; num=$raw ;;
+    esac
+
+    case "$num" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+
+    # Strip leading zeros so shells do not treat values like 08 as invalid octal.
+    while [ "${#num}" -gt 1 ] && [ "${num#0}" != "$num" ]; do
+        num=${num#0}
+    done
+
+    printf '%s\n' "$((num * unit))"
+}
+
+resolve_caelestia() {
+    case "$CAELESTIA_BIN" in
+        */*)
+            [ -x "$CAELESTIA_BIN" ] && printf '%s\n' "$CAELESTIA_BIN"
+            ;;
+        *)
+            command -v "$CAELESTIA_BIN" 2>/dev/null
+            ;;
+    esac
+}
+
+# OpenRC user services started at login (e.g. via pam_openrc) may launch before
+# the Wayland compositor exports WAYLAND_DISPLAY or HYPRLAND_INSTANCE_SIGNATURE.
+# Discover active sockets under XDG_RUNTIME_DIR when unset or stale.
+discover_session_env() {
+    [ -n "${XDG_RUNTIME_DIR:-}" ] || return 0
+
+    if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -S "${XDG_RUNTIME_DIR}/bus" ]; then
+        DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus"
+        export DBUS_SESSION_BUS_ADDRESS
+    fi
+
+    need_wayland=0
+    if [ -z "${WAYLAND_DISPLAY:-}" ]; then
+        need_wayland=1
+    else
+        case "$WAYLAND_DISPLAY" in
+            /*) [ -S "$WAYLAND_DISPLAY" ] || need_wayland=1 ;;
+            *)  [ -S "${XDG_RUNTIME_DIR}/${WAYLAND_DISPLAY}" ] || need_wayland=1 ;;
+        esac
+    fi
+
+    if [ "$need_wayland" -eq 1 ]; then
+        newest=""
+        for sock in "${XDG_RUNTIME_DIR}"/wayland-*; do
+            [ -S "$sock" ] || continue
+            if [ -z "$newest" ] || [ "$sock" -nt "$newest" ]; then
+                newest=$sock
+            fi
+        done
+        if [ -n "$newest" ]; then
+            WAYLAND_DISPLAY="${newest##*/}"
+            export WAYLAND_DISPLAY
+        fi
+    fi
+
+    need_hypr=0
+    if [ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
+        need_hypr=1
+    elif [ ! -S "${XDG_RUNTIME_DIR}/hypr/${HYPRLAND_INSTANCE_SIGNATURE}/.socket.sock" ]; then
+        need_hypr=1
+    fi
+
+    if [ "$need_hypr" -eq 1 ] && [ -d "${XDG_RUNTIME_DIR}/hypr" ]; then
+        newest=""
+        for sock in "${XDG_RUNTIME_DIR}"/hypr/*/.socket.sock; do
+            [ -S "$sock" ] || continue
+            if [ -z "$newest" ] || [ "$sock" -nt "$newest" ]; then
+                newest=$sock
+            fi
+        done
+        if [ -n "$newest" ]; then
+            hypr_dir="${newest%/.socket.sock}"
+            HYPRLAND_INSTANCE_SIGNATURE="${hypr_dir##*/}"
+            export HYPRLAND_INSTANCE_SIGNATURE
+        fi
+    fi
+}
+
+rotate_once() {
+    discover_session_env
+
+    caelestia_cmd=$(resolve_caelestia) || {
+        printf '%s: unable to find executable "%s"\n' "$0" "$CAELESTIA_BIN" >&2
+        return 1
+    }
+
+    rc=0
+    set -f
+    # shellcheck disable=SC2086
+    "$caelestia_cmd" $CAELESTIA_ARGS || rc=$?
+    set +f
+    return "$rc"
+}
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -d|--startup-delay)
+            [ "$#" -ge 2 ] || { printf '%s: %s requires an argument\n' "$0" "$1" >&2; exit 2; }
+            STARTUP_DELAY=$2
+            shift 2
+            ;;
+        -i|--interval)
+            [ "$#" -ge 2 ] || { printf '%s: %s requires an argument\n' "$0" "$1" >&2; exit 2; }
+            INTERVAL=$2
+            shift 2
+            ;;
+        -c|--caelestia)
+            [ "$#" -ge 2 ] || { printf '%s: %s requires an argument\n' "$0" "$1" >&2; exit 2; }
+            CAELESTIA_BIN=$2
+            shift 2
+            ;;
+        -a|--caelestia-args)
+            [ "$#" -ge 2 ] || { printf '%s: %s requires an argument\n' "$0" "$1" >&2; exit 2; }
+            CAELESTIA_ARGS=$2
+            shift 2
+            ;;
+        -1|--once)
+            MODE="once"
+            shift
+            ;;
+        --check)
+            MODE="check"
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            printf '%s: unknown option "%s"\n' "$0" "$1" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+done
+
+if [ "$MODE" = "once" ]; then
+    rotate_once
+    exit $?
+fi
+
+if ! startup_delay_sec=$(parse_duration "$STARTUP_DELAY"); then
+    printf '%s: invalid startup delay "%s" (use seconds or s/m/h/d suffix)\n' "$0" "$STARTUP_DELAY" >&2
+    exit 1
+fi
+
+if ! interval_sec=$(parse_duration "$INTERVAL") || [ "$interval_sec" -le 0 ]; then
+    printf '%s: invalid interval "%s" (must be > 0, using seconds or s/m/h/d suffix)\n' "$0" "$INTERVAL" >&2
+    exit 1
+fi
+
+if ! resolve_caelestia >/dev/null; then
+    printf '%s: unable to find executable "%s"\n' "$0" "$CAELESTIA_BIN" >&2
+    exit 1
+fi
+
+if [ "$MODE" = "check" ]; then
+    exit 0
+fi
+
+sleep_pid=""
+running=1
+
+handle_signal() {
+    running=0
+    if [ -n "$sleep_pid" ]; then
+        kill "$sleep_pid" 2>/dev/null || true
+        wait "$sleep_pid" 2>/dev/null || true
+        sleep_pid=""
+    fi
+}
+
+trap handle_signal TERM INT HUP
+
+sleep_interruptible() {
+    secs=$1
+    [ "$secs" -le 0 ] && return 0
+    sleep "$secs" &
+    sleep_pid=$!
+    wait "$sleep_pid" 2>/dev/null || true
+    sleep_pid=""
+}
+
+sleep_interruptible "$startup_delay_sec"
+
+while [ "$running" -eq 1 ]; do
+    if ! rotate_once; then
+        printf '%s: wallpaper rotation failed; retrying in %s\n' "$0" "$INTERVAL" >&2
+    fi
+    [ "$running" -eq 1 ] || break
+    sleep_interruptible "$interval_sec"
+done
+
+exit 0

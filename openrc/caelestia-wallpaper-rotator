@@ -1,0 +1,70 @@
+#!/usr/bin/openrc-run
+# OpenRC user service for Caelestia Wallpaper Rotator
+
+name="Caelestia wallpaper rotator"
+description="Set a random Caelestia wallpaper on startup and periodically"
+
+supervisor=supervise-daemon
+
+extra_commands="${extra_commands} rotate"
+description_rotate="Immediately rotate to a random wallpaper"
+
+: "${startup_delay:=15s}"
+: "${interval:=1h}"
+
+export CAELESTIA_STARTUP_DELAY="${startup_delay}"
+export CAELESTIA_INTERVAL="${interval}"
+[ -n "${caelestia_bin:-}" ] && export CAELESTIA_BIN="${caelestia_bin}"
+[ -n "${caelestia_args:-}" ] && export CAELESTIA_ARGS="${caelestia_args}"
+
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -S "${XDG_RUNTIME_DIR}/bus" ]; then
+    export DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus"
+fi
+
+_resolve_rotator_bin() {
+    if [ -n "${rotator_bin:-}" ]; then
+        printf '%s\n' "${rotator_bin}"
+        return 0
+    fi
+    if command -v caelestia-wallpaper-rotator >/dev/null 2>&1; then
+        command -v caelestia-wallpaper-rotator
+        return 0
+    fi
+    if [ -n "${HOME:-}" ] && [ -x "${HOME}/.local/bin/caelestia-wallpaper-rotator" ]; then
+        printf '%s\n' "${HOME}/.local/bin/caelestia-wallpaper-rotator"
+        return 0
+    fi
+    if [ -x "/usr/local/bin/caelestia-wallpaper-rotator" ]; then
+        printf '%s\n' "/usr/local/bin/caelestia-wallpaper-rotator"
+        return 0
+    fi
+    printf '%s\n' "/usr/bin/caelestia-wallpaper-rotator"
+}
+
+command="$(_resolve_rotator_bin)"
+
+depend() {
+    after dbus
+}
+
+start_pre() {
+    if [ ! -x "${command}" ]; then
+        eerror "Rotator script not found or not executable: ${command}"
+        return 1
+    fi
+
+    if ! "${command}" --check; then
+        return 1
+    fi
+}
+
+rotate() {
+    ebegin "Rotating Caelestia wallpaper"
+    if [ ! -x "${command}" ]; then
+        eerror "Rotator script not found or not executable: ${command}"
+        eend 1
+        return 1
+    fi
+    "${command}" --once
+    eend $?
+}
