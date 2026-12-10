@@ -27,4 +27,4 @@ OnUnitActiveSec=5m
 [...]
 ```
 
-[AUR package]: https://aur.archlinux.org/packages/arch-update
+[AUR package]: https://aur.archlinux.org/packages/caelestia-wallpaper-rotator
