@@ -1,0 +1,25 @@
+# Configuration for the caelestia-wallpaper-rotator OpenRC user service.
+#
+# System-wide defaults: /etc/user/conf.d/caelestia-wallpaper-rotator
+# Per-user overrides:   ~/.config/rc/conf.d/caelestia-wallpaper-rotator
+
+# Delay before setting the first random wallpaper on service startup.
+# Accepts plain seconds or suffixes: s (seconds), m (minutes), h (hours), d (days).
+startup_delay="15s"
+
+# Interval between wallpaper rotations.
+# Accepts plain seconds or suffixes: s (seconds), m (minutes), h (hours), d (days).
+interval="1h"
+
+# Optional: override the path to the caelestia executable.
+#caelestia_bin="/usr/bin/caelestia"
+
+# Optional: override the arguments passed to caelestia on each rotation.
+#caelestia_args="wallpaper -r"
+
+# Optional: override the path to the caelestia-wallpaper-rotator helper script.
+#rotator_bin="/usr/bin/caelestia-wallpaper-rotator"
+
+# Optional: redirect daemon stdout/stderr logs to files.
+#output_log="${XDG_STATE_HOME:-$HOME/.local/state}/caelestia-wallpaper-rotator.log"
+#error_log="${XDG_STATE_HOME:-$HOME/.local/state}/caelestia-wallpaper-rotator.log"
